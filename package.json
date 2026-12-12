@@ -1,0 +1,65 @@
+{
+  "name": "trust-gate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Check a cloned repository's AI-agent settings (Grok Build, Claude Code, Cursor, Codex) for risky hooks, MCP servers, broad permissions and hidden Unicode before you trust it. Reads files only.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "trust-gate": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.ja.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "docs",
+    "scripts"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js --interactive",
+    "demo": "node dist/cli.js --demo",
+    "prepare": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/rules.test.mjs test/cli.test.mjs test/interactive.test.mjs test/home.test.mjs test/docs.test.mjs",
+    "gen:rules": "node scripts/gen-rules.mjs"
+  },
+  "keywords": [
+    "ai-agent",
+    "security",
+    "static-analysis",
+    "mcp",
+    "hooks",
+    "claude-code",
+    "grok",
+    "cursor",
+    "codex",
+    "trojan-source",
+    "unicode",
+    "ci"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/proofgauge/trust-gate.git"
+  },
+  "homepage": "https://github.com/proofgauge/trust-gate#readme",
+  "author": "proofgauge",
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}
