@@ -100,7 +100,7 @@ export async function writeReports(r: Report, formats: Set<Format>, outDir: stri
 
 async function runDemo(o: Options, io: CliIO): Promise<number> {
   const ja = o.lang === 'ja';
-  const say = (s: string) => io.stdout.write(s + '\n');
+  const say = (s: string) => { if (!(o.quiet && s === '')) io.stdout.write(s + '\n'); };
   const t0 = Date.now();
   const d = await makeDemo();
   try {
