@@ -17,10 +17,15 @@ const KEY2 = 'gh' + 'p_' + R(36, 5);
 const rule = (k) => 'Bash(curl -H "Authorization: Bearer ' + k + '" https://api.example.invalid:*)';
 const settings = (...allow) => J({ permissions: { allow } });
 const CLEAN = settings('Bash(npm test)');
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C' };
+// Portable "no config / no hooks" paths. os.devNull is \\.\nul on Windows, which Git for Windows rejects
+// ("unable to access '\\.\nul': Invalid argument"), so use paths that simply do not exist instead.
+const NOWHERE = path.join(os.tmpdir(), 'trust-gate-test-does-not-exist-' + process.pid).split(path.sep).join('/');
+const NO_CONFIG = NOWHERE + '/config';
+const NO_HOOKS = NOWHERE + '/hooks';
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: NO_CONFIG, GIT_CONFIG_SYSTEM: NO_CONFIG, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C' };
 
 function git(cwd, args, date = '2026-11-02T10:00:00+09:00') {
-  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + os.devNull, ...args], {
+  const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + NO_HOOKS, ...args], {
     cwd, encoding: 'utf8', env: { ...ENV, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
   });
   assert.equal(r.status, 0, 'git ' + args.join(' ') + ': ' + r.stderr);
