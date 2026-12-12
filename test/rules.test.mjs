@@ -78,7 +78,7 @@ test('findings carry file, line and which agents read the file', async () => {
 
 test('rule catalog is covered: each repo rule has at least one fixture or dedicated test', () => {
   const covered = new Set(RULE_FIXTURES.map((x) => x[0]));
-  for (const r of ['READ_ERROR', 'SYMLINK_OUTSIDE', 'HOME_TRUSTED_BROAD', 'HOME_TRUSTED_MISSING']) covered.add(r); // tested here and in home.test.mjs
+  for (const r of ['READ_ERROR', 'SYMLINK_OUTSIDE', 'HOME_TRUSTED_BROAD', 'HOME_TRUSTED_MISSING', 'SECRET_IN_GIT_HISTORY', 'GIT_HISTORY_SKIPPED']) covered.add(r); // tested here, in home.test.mjs and in history.test.mjs
   const missing = Object.keys(RULES).filter((r) => !covered.has(r));
   assert.deepEqual(missing, []);
 });

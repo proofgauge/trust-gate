@@ -40,12 +40,12 @@ A slower, step-by-step guide: [docs/beginner-en.md](docs/beginner-en.md) (日本
 npm run demo
 ~~~
 
-The demo creates two small sample projects in a temporary folder, checks them and deletes them again. The safe one passes. The risky one fails on a hook that would download and run a script, an allow-everything rule, a redirected API address, and instructions hidden with invisible Unicode characters. The samples only point at the reserved `example.invalid` address, which can never be reached.
+The demo creates two small sample projects in a temporary folder, checks them and deletes them again. The safe one passes. The risky one fails on a hook that would download and run a script, an allow-everything rule, a redirected API address, and instructions hidden with invisible Unicode characters. It also contains a made-up API key saved inside an "always allow" rule, which is shown with the key hidden. The samples only point at the reserved `example.invalid` address, which can never be reached.
 
 ## Command line (developers and CI)
 
 ~~~
-npx trust-gate <folder> [--report all] [--out ./trust-gate-report] [--lang en|ja] [--audit-home]
+npx trust-gate <folder> [--report all] [--out ./trust-gate-report] [--lang en|ja] [--audit-home] [--git-history]
 ~~~
 
 (Until a package is published, run `node dist/cli.js` from a checkout, or `npm link` once.)
@@ -55,6 +55,8 @@ npx trust-gate <folder> [--report all] [--out ./trust-gate-report] [--lang en|ja
 | `--report text,json,md,html` or `all` | Also save report files. Without it, the result is only printed. |
 | `--out <folder>` | Where the report files go. Default `./trust-gate-report`. |
 | `--audit-home` | Also check approvals you have saved on this computer (see below). |
+| `--git-history` | Also look through the past commits (the saved history) of agent settings files for keys that were saved once and deleted later. Optional, read-only. See below. |
+| `--history-limit <n>` | With `--git-history`: read at most *n* commits (default 500, up to 5000). |
 | `--lang en|ja` | Language of the printed text and the HTML/Markdown reports. Default: from your system language. JSON always has both. |
 | `--demo`, `-i` / `--interactive`, `--quiet`, `--now <ISO time>` | Demo, guided mode, one-line output, fixed time stamp. |
 
@@ -74,6 +76,30 @@ Example GitHub Actions step:
 ~~~
 
 Reports are reproducible: set `SOURCE_DATE_EPOCH` (or `--now`) and two runs give byte-identical files. The HTML report is a single self-contained file with a strict Content Security Policy and no scripts. We verified it with [offline-proof](https://github.com/proofgauge/offline-proof): zero outside network requests ([reports/offline-proof-2026-12-12.md](reports/offline-proof-2026-12-12.md)).
+
+## Secrets inside "always allow" rules
+
+When an AI agent asks "may I run this command?" and you pick **"Yes, don't ask again"**, the agent saves the whole command into a settings file. If you had typed a key, token or password in that command, **it is saved too**. Claude Code documents that it saves such a rule to `.claude/settings.local.json` at the root of the git repository (a file it keeps out of git); Grok Build keeps its own grants under `~/.grok/sessions/`; Codex keeps rules in `~/.codex/rules/default.rules`. Those files can be backed up, synced, or committed by accident ([docs/sources.md](docs/sources.md)).
+
+trust-gate now looks inside every saved rule for:
+
+- known key formats (Anthropic, OpenAI, xAI, GitHub, GitLab, AWS, Google, Slack, npm, Stripe, Hugging Face and more),
+- `Authorization: Bearer ...` and `Basic ...` headers, and passwords inside web or database addresses (`postgres://user:password@host`),
+- passwords given as command options (`curl -u user:pass`, `mysql -pPASSWORD`, `--token VALUE`, `PGPASSWORD=...`),
+- long random-looking strings right next to words like "token" or "key". These are marked **possible** because they can be harmless.
+
+Port numbers (`ssh -p 2222`) and placeholders (`$TOKEN`, `YOUR_API_KEY`, `<token>`) are ignored. The finding names the kind of key and tells you what to do **first: revoke or replace the key** at the service that issued it, then remove it from the rule and use an environment variable instead. **The key itself is never printed**: you see only its known prefix (for example `sk-ant-`) and a hidden marker.
+
+- A file that is **committed to git** (or whose secret appears in the git history) is **FAIL**: assume the key has leaked.
+- A file that is untracked or listed in `.gitignore` is **WARN**.
+
+To find keys that were committed once and removed later, add **`--git-history`**:
+
+~~~
+node dist/cli.js <folder> --git-history
+~~~
+
+trust-gate then reads the past commits of agent settings files with read-only git commands (it never changes your repository). By default it reads at most 500 commits, 20 MB and 15 seconds (`--history-limit` changes the commit count). If git is missing, the folder is not a git repository, it is a shallow clone, or a limit stopped the search, you get an **INCONCLUSIVE** note instead of a silent pass. Deleting a key from a repository's history does not make it safe again: other copies may exist, so replacing the key is what protects you.
 
 ## What it checks
 
@@ -101,15 +127,16 @@ It **never opens** login, key or token files (`auth.json`, `mcp_credentials.json
 - It does not read application source code, `package.json` scripts, git hooks, `.vscode/tasks.json` or dev containers.
 - Prompt-injection wording is found with a fixed phrase list. Rephrased text is missed.
 - Files listed in `.gitignore` are still checked, even if an agent would skip them.
+- Secrets are found by patterns, so an unusual secret can be missed and some harmless text can be flagged. Past commits are read only with `--git-history`.
 
 ## For developers
 
 ~~~
 npm install      # builds dist/
-npm test         # one fixture per rule, false-positive guards, exit codes, wizard, decoy-home secret safety, determinism
+npm test         # one fixture per rule, false-positive guards, secret-detection corpus, synthetic git repositories, exit codes, wizard, decoy-home secret safety, determinism
 ~~~
 
-Zero runtime dependencies (a small TOML and JSONC reader are included), Node.js 20 or newer, tested on Linux, Windows and macOS. Risky test fixtures and demo samples are generated at run time, so this repository itself contains no live risky configuration and passes its own check.
+Zero runtime dependencies (a small TOML and JSONC reader are included), Node.js 20 or newer, tested on Linux, Windows and macOS. The only program trust-gate can start is `git` with read-only commands (`rev-parse`, `ls-files`, `check-ignore`, `log`), and only when a secret was found or `--git-history` is on. Risky test fixtures and demo samples are generated at run time, so this repository itself contains no live risky configuration and passes its own check.
 
 ## Disclaimer
 

@@ -6,14 +6,16 @@ import type { Readable, Writable } from 'node:stream';
 import type { Lang, Report } from './types.js';
 import { scanTarget } from './core.js';
 import { toText, toJson, toMarkdown, toHtml, footer, plain } from './report.js';
-import { makeDemo } from './demo.js';
+import { makeDemo, DEMO_KEY_BODY } from './demo.js';
 import { VERSION } from './version.js';
+import { MAX_HISTORY_LIMIT } from './git.js';
 
 export interface CliIO { stdout: Writable; stderr: Writable; stdin: Readable; isTTY?: boolean }
 
 export const USAGE = [
   'trust-gate ' + VERSION + ': check a folder before you let an AI coding agent work in it.',
   'It only reads files. It never runs hooks, scripts or servers, and never connects to the internet.',
+  'The only program it may start is git, with read-only questions (is this file committed? what do past commits contain?).',
   '',
   'Usage:',
   '  trust-gate <folder> [options]     check a folder (a cloned repository)',
@@ -24,6 +26,8 @@ export const USAGE = [
   '  --report <list>   also save report files: text, json, md, html or all (comma separated)',
   '  --out <folder>    where report files go (default ./trust-gate-report)',
   '  --audit-home      also check your own saved agent approvals (login and key files are never opened)',
+  '  --git-history     also look through past commits of agent settings files for saved keys (read-only git)',
+  '  --history-limit <n>  with --git-history: read at most n commits (default 500, at most 5000)',
   '  --home <folder>   with --audit-home: use this folder instead of your home folder',
   '  --lang en|ja      language of the console text and HTML/Markdown reports',
   '  --quiet           print only the verdict line',
@@ -36,7 +40,7 @@ export const USAGE = [
 const FORMATS = ['text', 'json', 'md', 'html'] as const;
 type Format = (typeof FORMATS)[number];
 
-export interface Options { target?: string; formats: Set<Format>; out: string; lang: Lang; auditHome: boolean; home?: string; demo: boolean; interactive: boolean; quiet: boolean; now?: Date; help: boolean; version: boolean }
+export interface Options { target?: string; formats: Set<Format>; out: string; lang: Lang; auditHome: boolean; gitHistory: boolean; historyLimit?: number; home?: string; demo: boolean; interactive: boolean; quiet: boolean; now?: Date; help: boolean; version: boolean }
 
 export class UsageError extends Error {}
 
@@ -46,7 +50,7 @@ export function detectLang(env: NodeJS.ProcessEnv = process.env): Lang {
 }
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): Options {
-  const o: Options = { formats: new Set(), out: './trust-gate-report', lang: detectLang(env), auditHome: false, demo: false, interactive: false, quiet: false, help: false, version: false };
+  const o: Options = { formats: new Set(), out: './trust-gate-report', lang: detectLang(env), auditHome: false, gitHistory: false, demo: false, interactive: false, quiet: false, help: false, version: false };
   const need = (i: number, name: string) => { const v = argv[i + 1]; if (v === undefined || (v.startsWith('--') && v.length > 2)) throw new UsageError(name + ' needs a value'); return v; };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -60,6 +64,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
       case '-i': case '--interactive': o.interactive = true; break;
       case '--demo': o.demo = true; break;
       case '--audit-home': o.auditHome = true; break;
+      case '--git-history': o.gitHistory = true; break;
+      case '--history-limit': { const raw = val('--history-limit'); const n = Number(raw); if (!/^\d+$/.test(raw.trim()) || !Number.isInteger(n) || n < 1 || n > MAX_HISTORY_LIMIT) throw new UsageError('--history-limit must be a whole number from 1 to ' + MAX_HISTORY_LIMIT); o.historyLimit = n; break; }
       case '--quiet': case '-q': o.quiet = true; break;
       case '--home': o.home = val('--home'); break;
       case '--out': o.out = val('--out'); break;
@@ -114,10 +120,11 @@ async function runDemo(o: Options, io: CliIO): Promise<number> {
     say('');
     if (!o.quiet) io.stdout.write(toText(risky, o.lang, { footer: false }));
     const ok = safe.verdict === 'PASS' && risky.verdict === 'FAIL'
-      && risky.findings.some((f) => f.rule === 'HOOK_COMMAND') && risky.findings.some((f) => f.rule === 'UNICODE_BIDI');
+      && risky.findings.some((f) => f.rule === 'HOOK_COMMAND') && risky.findings.some((f) => f.rule === 'UNICODE_BIDI')
+      && risky.findings.some((f) => f.rule === 'PERMISSION_RULE_SECRET') && !JSON.stringify(risky).includes(DEMO_KEY_BODY);
     say('');
     say(ok
-      ? (ja ? '結果：期待どおりです。安全なサンプルは PASS、危険なサンプルは危険なフックと見えない文字（bidi）で FAIL になりました（' + ms + ' ms）。' : 'Result: as expected. The safe sample passed, and the risky sample failed on a risky hook and hidden bidi characters (' + ms + ' ms).')
+      ? (ja ? '結果：期待どおりです。安全なサンプルは PASS、危険なサンプルは危険なフック・見えない文字（bidi）・保存されたキーで FAIL になりました（' + ms + ' ms）。' : 'Result: as expected. The safe sample passed, and the risky sample failed on a risky hook, hidden bidi characters and a key saved in an "always allow" rule (' + ms + ' ms).')
       : (ja ? '結果：期待と違いました。不具合の可能性があります。' : 'Result: NOT as expected. This may be a bug.'));
     const written: string[] = [];
     if (o.formats.size) {
@@ -126,6 +133,7 @@ async function runDemo(o: Options, io: CliIO): Promise<number> {
       say((ja ? '保存したファイル：' : 'Saved files:'));
       for (const w of written) say('  ' + w);
     }
+    if (!o.quiet) say('\n' + (ja ? 'ヒント：このデモのフォルダはgitリポジトリではありません。自分のプロジェクトでは --git-history を付けると、過去のコミットに残ったキーも調べられます。' : 'Tip: this demo folder is not a git repository. On your own project, add --git-history to also look for saved keys in past commits.'));
     if (!o.quiet) say('\n' + footer(o.lang));
     return ok ? 0 : 1;
   } finally {
@@ -153,7 +161,8 @@ export async function run(argv: string[], io: CliIO): Promise<number> {
   if (o.demo) return runDemo(o, io);
   if (o.target === undefined) { io.stderr.write('trust-gate: tell me which folder to check, or run "npm start" for guided mode.\n\n' + USAGE + '\n'); return 3; }
   if (o.home !== undefined && !o.auditHome) { io.stderr.write('trust-gate: --home only works together with --audit-home\n'); return 3; }
-  const r = await scanTarget(o.target, { auditHome: o.auditHome, home: o.home, now: o.now });
+  if (o.historyLimit !== undefined && !o.gitHistory) { io.stderr.write('trust-gate: --history-limit only works together with --git-history\n'); return 3; }
+  const r = await scanTarget(o.target, { auditHome: o.auditHome, home: o.home, now: o.now, gitHistory: o.gitHistory, historyLimit: o.historyLimit });
   if (o.quiet) io.stdout.write(r.verdict + ' (FAIL ' + r.counts.FAIL + ', WARN ' + r.counts.WARN + ', INCONCLUSIVE ' + r.counts.INCONCLUSIVE + ')\n');
   else io.stdout.write(toText(r, o.lang));
   const written = await writeReports(r, o.formats, o.out, o.lang);

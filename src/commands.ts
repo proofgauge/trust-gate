@@ -1,5 +1,6 @@
 import os from 'node:os';
 import { visible } from './unicode.js';
+import { maskSecrets, MARK } from './secrets.js';
 
 /** Command-line patterns that are common in real attacks. Each has a short label for the report. */
 const SUSPICIOUS: [RegExp, string][] = [
@@ -84,13 +85,28 @@ export function looksLikeSecret(key: string, value: unknown): boolean {
 }
 
 export function redact(s: string): string {
-  let out = s;
+  // new detector first (known key formats, passwords in common commands, URLs with passwords, NAME=value), then the v0.1 rules as a second net
+  let out = maskSecrets(s);
   for (const re of SECRET_VALUE) { re.lastIndex = 0; out = out.replace(re, (m) => m.startsWith('Bearer') || m.startsWith('Basic') ? m.split(/\s+/)[0] + ' ‹redacted›' : '‹redacted›'); }
   // key=value / "key": "value" with a secret-looking key name
   out = out.replace(/((?:token|secret|password|passwd|api[_-]?key|apikey|authorization|client[_-]?secret|access[_-]?key)[A-Za-z0-9_-]*["']?\s*[:=]\s*["']?)([^"'\s,}]{6,})/gi,
-    (m, k: string, v: string) => (IS_REFERENCE.test(v) ? m : k + '‹redacted›'));
+    (m, k: string, v: string) => (IS_REFERENCE.test(v) || /^(Bearer|Basic|Token|Digest)$/i.test(v) || v.includes('‹') ? m : k + '‹redacted›'));
   return out;
 }
+
+/**
+ * A parser error message that is safe to print. Node 18-20 quote a piece of the broken file in JSON errors
+ * ("Unexpected token ']', ..."cret *)", ] }" is not valid JSON"), which can contain part of a secret.
+ */
+export function safeErrorMessage(e: unknown): string {
+  let m = String((e as Error)?.message ?? e);
+  m = m.replace(/,\s*(?:\.\.\.)?"[\s\S]*?"(?:\.\.\.)?\s+is not valid JSON/, ' (file content is not shown)');
+  m = m.replace(/^"[\s\S]*"\s+is not valid JSON$/, 'not valid JSON (file content is not shown)');
+  m = m.replace(/(Unexpected token) '[\s\S]{1,2}'/, '$1').replace(/(Unexpected token) \S+ (in JSON)/, '$1 $2');
+  return maskSecrets(m).replace(/\r?\n/g, ' ').slice(0, 200);
+}
+
+export { MARK };
 
 export function shortHome(s: string, home = os.homedir()): string {
   if (!home || home.length < 2) return s;

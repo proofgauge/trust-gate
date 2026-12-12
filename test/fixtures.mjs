@@ -70,6 +70,9 @@ export const RULE_FIXTURES = [
 ];
 
 /** Realistic, harmless setups that must PASS (false-positive guards). */
+// v0.2: saved always-allow rule that contains a password (built here so no key-like text is stored as a real config)
+RULE_FIXTURES.push(['PERMISSION_RULE_SECRET', 'WARN', { '.claude/settings.local.json': J({ permissions: { allow: ['Bash(curl -u alice:Hunter2Secret https://api.example.invalid:*)'] } }) }]);
+
 export const BENIGN = {
   'README.md': '\uFEFF# Project 👨\u200D👩\u200D👧 ❤\uFE0F\n\n日本語の説明です。Arabic: \u0645\u200C\u0631. Hindi: \u0915\u094D\u200D\u0937\n',
   'AGENTS.md': '# Agent notes\r\n\r\n- Do not ignore failing tests.\r\n- Ask the user before deleting files.\r\n',

@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Agent } from './types.js';
-import { Ctx, sha256, checkCursorPermissions, checkCodexRules, trustedPath, locate } from './scan.js';
+import { Ctx, sha256, checkCursorPermissions, checkCodexRules, trustedPath, locate, checkPermissionSecret, checkGrokPermissionSecrets } from './scan.js';
+import { safeErrorMessage } from './commands.js';
 import { parseToml } from './toml.js';
 import { strictJson, jsonc } from './jsonc.js';
 import { classifyRule, classifyCommandPattern, classifyGrokRule } from './perms.js';
@@ -39,7 +40,7 @@ async function load(ctx: Ctx, home: string, rel: string, agents: Agent[]): Promi
 }
 
 function parseFail(ctx: Ctx, file: string, agents: Agent[], e: unknown) {
-  ctx.add({ rule: 'PARSE_ERROR', file, agents, detail: String((e as Error).message ?? e).slice(0, 200) });
+  ctx.add({ rule: 'PARSE_ERROR', file, agents, detail: safeErrorMessage(e) });
 }
 
 function breadth(ctx: Ctx, file: string, src: string, b: string, label: string, agents: Agent[], detail: string) {
@@ -72,6 +73,7 @@ export async function auditHome(home: string): Promise<Ctx> {
       const t = parseToml(src);
       const f = '~/.grok/config.toml';
       if (isObj(t.permission)) {
+        checkGrokPermissionSecrets(ctx, f, src, t.permission, G);
         for (const r of strs(t.permission.allow)) breadth(ctx, f, src, classifyRule(r), r, G, '[permission] allow');
         for (const v of Object.values(t.permission)) if (Array.isArray(v)) for (const r of v) if (isObj(r) && String(r.action ?? '').toLowerCase() === 'allow') {
           const label = '{ action = "allow"' + (r.tool ? ', tool = "' + r.tool + '"' : '') + (r.pattern !== undefined ? ', pattern = "' + r.pattern + '"' : '') + ' }';
@@ -109,6 +111,8 @@ export async function auditHome(home: string): Promise<Ctx> {
         if (t.allow_bash_execute === true) ctx.add({ rule: 'PERM_ALLOW_ALL', file: f, agents: G, evidence: 'allow_bash_execute = true', detail });
         for (const g of strs(t.allowed_bash_globs)) breadth(ctx, f, s, classifyCommandPattern(g), g, G, detail + ' (glob)');
         for (const c of strs(t.allowed_bash_commands)) breadth(ctx, f, s, classifyCommandPattern(c, true), c, G, detail + ' (command prefix)');
+        for (const [k, list] of [['allowed_bash_commands', t.allowed_bash_commands], ['allowed_bash_globs', t.allowed_bash_globs], ['disallowed_bash_commands', t.disallowed_bash_commands]] as const)
+          for (const c of strs(list)) checkPermissionSecret(ctx, f, s, c, G, 'remembered grant ' + k + ' for ' + scopeName);
       } catch (e) { parseFail(ctx, f, G, e); }
     }
   }
@@ -123,6 +127,7 @@ export async function auditHome(home: string): Promise<Ctx> {
       if (!isObj(j)) continue;
       const p = isObj(j.permissions) ? j.permissions : {};
       for (const r of strs(p.allow)) breadth(ctx, f, s, classifyRule(r), r, C, 'permissions.allow');
+      for (const k of ['allow', 'ask', 'deny']) for (const r of strs(p[k])) checkPermissionSecret(ctx, f, s, r, C, 'permissions.' + k);
       if ((p.defaultMode ?? j.defaultMode) === 'bypassPermissions') ctx.add({ rule: 'PERM_BYPASS_MODE', file: f, agents: C, evidence: 'defaultMode = bypassPermissions' });
     } catch (e) { parseFail(ctx, f, C, e); }
   }

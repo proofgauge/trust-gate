@@ -5,7 +5,8 @@ import type { Agent, Finding, ScannedFile, Severity } from './types.js';
 import { parseToml } from './toml.js';
 import { strictJson, jsonc } from './jsonc.js';
 import { scanUnicode, hex } from './unicode.js';
-import { suspicious, isShellLaunch, packageRunner, isLoopback, looksLikeSecret, evidence, INTERPRETERS } from './commands.js';
+import { suspicious, isShellLaunch, packageRunner, isLoopback, looksLikeSecret, evidence, safeErrorMessage, INTERPRETERS } from './commands.js';
+import { findSecrets, maskSecrets, fingerprintsOf, FINDING_FINGERPRINTS, KIND_LABEL } from './secrets.js';
 import { classifyRule, classifyGrokRule, classifyCommandPattern, type Breadth } from './perms.js';
 import { RULES } from './explain.js';
 
@@ -38,7 +39,7 @@ export class Ctx {
   files: ScannedFile[] = [];
   seenScripts = new Set<string>();
   constructor(public root: string, public scope: 'repo' | 'home') {}
-  add(f: { rule: string; file: string; agents: Agent[]; line?: number; column?: number; evidence?: string; detail?: string; severity?: Severity }) {
+  add(f: { rule: string; file: string; agents: Agent[]; line?: number; column?: number; evidence?: string; detail?: string; severity?: Severity; extra?: Partial<Finding> }, fps?: string[]): Finding {
     let severity: Severity = f.severity ?? RULES[f.rule]?.severity ?? 'WARN';
     // Your own saved settings are not an attack on you: report them, but at most as WARN.
     if (this.scope === 'home' && severity === 'FAIL') severity = 'WARN';
@@ -47,7 +48,10 @@ export class Ctx {
     if (f.column !== undefined) finding.column = f.column;
     if (f.evidence !== undefined) finding.evidence = evidence(f.evidence);
     if (f.detail !== undefined) finding.detail = evidence(f.detail, 300);
+    if (f.extra) Object.assign(finding, f.extra);
+    if (fps) FINDING_FINGERPRINTS.set(finding, fps);
     this.findings.push(finding);
+    return finding;
   }
 }
 
@@ -139,6 +143,23 @@ export function checkInjection(ctx: Ctx, file: string, text: string, agents: Age
       }
     }
   }
+}
+
+/**
+ * A saved "always allow" rule (or any approval entry) that contains a key, token, password or secret-looking value.
+ * The value is masked everywhere it is shown. Severity starts at WARN; core.ts raises it to FAIL when the file is committed
+ * to git or the same secret is found in git history.
+ */
+export function checkPermissionSecret(ctx: Ctx, file: string, src: string, entry: string, agents: Agent[], where: string, line?: number) {
+  const hits = findSecrets(entry);
+  if (!hits.length) return;
+  const high = hits.filter((h) => h.confidence === 'high');
+  const main = high[0] ?? hits[0];
+  const confidence = high.length ? 'high' : 'possible';
+  const labels = [...new Set(hits.map((h) => KIND_LABEL[h.kind]))].join(', ');
+  const detail = (confidence === 'possible' ? 'Possible secret (lower confidence): ' : '') + where + ' · ' + labels + (hits.length > 1 ? ' · ' + hits.length + ' values in this rule' : '');
+  const pos = line !== undefined ? { line } : locate(src, entry);
+  ctx.add({ rule: 'PERMISSION_RULE_SECRET', file, agents, ...pos, evidence: maskSecrets(entry, hits), detail, severity: 'WARN', extra: { provider: main.provider, secretKind: main.kind, confidence } }, fingerprintsOf(entry, hits));
 }
 
 function checkCommand(ctx: Ctx, file: string, src: string, cmd: string, agents: Agent[], where: string) {
@@ -267,6 +288,7 @@ export async function checkClaudeSettings(ctx: Ctx, file: string, src: string, j
   await checkHooks(ctx, file, src, j.hooks, agents);
   const p = isObj(j.permissions) ? j.permissions : {};
   for (const r of strs(p.allow)) addBreadth(ctx, file, src, classifyRule(r), r, agents, 'permissions.allow');
+  for (const k of ['allow', 'ask', 'deny']) for (const r of strs(p[k])) checkPermissionSecret(ctx, file, src, r, agents, 'permissions.' + k);
   const mode = p.defaultMode ?? j.defaultMode;
   if (mode === 'bypassPermissions') ctx.add({ rule: 'PERM_BYPASS_MODE', file, agents, ...locate(src, 'bypassPermissions'), evidence: 'defaultMode = bypassPermissions' });
   else if (mode === 'acceptEdits') ctx.add({ rule: 'PERM_ALLOW_BROAD', file, agents, ...locate(src, 'acceptEdits'), evidence: 'defaultMode = acceptEdits', detail: 'file edits are accepted without asking' });
@@ -288,8 +310,21 @@ export async function checkClaudeSettings(ctx: Ctx, file: string, src: string, j
   checkEnv(ctx, file, src, j.env, agents);
 }
 
+/** Secret check for every rule string and native rule table in a Grok [permission] section (allow, ask or deny). */
+export function checkGrokPermissionSecrets(ctx: Ctx, file: string, src: string, perm: unknown, agents: Agent[]) {
+  if (!isObj(perm)) return;
+  for (const [k, v] of Object.entries(perm)) {
+    if (!Array.isArray(v)) continue;
+    for (const r of v) {
+      if (typeof r === 'string') checkPermissionSecret(ctx, file, src, r, agents, '[permission] ' + k);
+      else if (isObj(r) && typeof r.pattern === 'string') checkPermissionSecret(ctx, file, src, r.pattern, agents, '[permission] rule pattern');
+    }
+  }
+}
+
 function grokPermission(ctx: Ctx, file: string, src: string, perm: unknown, agents: Agent[]) {
   if (!isObj(perm)) return;
+  checkGrokPermissionSecrets(ctx, file, src, perm, agents);
   for (const r of strs(perm.allow)) addBreadth(ctx, file, src, classifyRule(r), r, agents, '[permission] allow');
   for (const v of Object.values(perm)) {
     if (!Array.isArray(v)) continue;
@@ -348,6 +383,7 @@ export function checkCursorPermissions(ctx: Ctx, file: string, src: string, j: u
     addBreadth(ctx, file, src, b, e, agents, 'mcpAllowlist');
   }
   for (const e of strs(j.terminalAllowlist)) addBreadth(ctx, file, src, classifyCommandPattern(e, true), e, agents, 'terminalAllowlist (prefix match)');
+  for (const k of ['terminalAllowlist', 'mcpAllowlist']) for (const e of strs(j[k])) checkPermissionSecret(ctx, file, src, e, agents, k);
   if (isObj(j.autoRun)) for (const a of strs(j.autoRun.allow_instructions)) ctx.add({ rule: 'PERM_ALLOW_BROAD', file, agents, ...locate(src, a), evidence: a, detail: 'autoRun.allow_instructions steers Auto-review toward allowing' });
 }
 
@@ -369,12 +405,18 @@ export function checkCodexRules(ctx: Ctx, file: string, src: string, agents: Age
     const pm = /pattern\s*=\s*\[([\s\S]*?)\]\s*,?\s*(\n|\w+\s*=|\))/.exec(body);
     const dm = /decision\s*=\s*["']([a-z]+)["']/.exec(body);
     const decision = dm ? dm[1] : 'allow';
+    const line = src.slice(0, start).split('\n').length;
+    let secretJoined = '';
+    if (pm) {
+      const all = (pm[1].match(/"([^"]*)"|'([^']*)'/g) ?? []).map((x) => x.slice(1, -1));
+      const joined = all.join(' ');
+      if (findSecrets(joined).length) { secretJoined = joined; checkPermissionSecret(ctx, file, src, joined, agents, 'prefix_rule pattern (' + decision + ')', line); }
+    }
     if (decision !== 'allow' || !pm) continue;
     const toks = (pm[1].match(/"([^"]*)"|'([^']*)'/g) ?? []).map((x) => x.slice(1, -1));
     const firstLevel = pm[1].replace(/\[[^\]]*\]/g, '').match(/"([^"]*)"|'([^']*)'/g)?.map((x) => x.slice(1, -1)) ?? toks;
     const first = (firstLevel[0] ?? toks[0] ?? '').toLowerCase();
-    const label = 'prefix_rule(pattern = [' + toks.map((t) => '"' + t + '"').join(', ') + '], decision = "allow")';
-    const line = src.slice(0, start).split('\n').length;
+    const label = secretJoined ? 'prefix_rule(pattern = [' + maskSecrets(secretJoined) + '], decision = "allow")' : 'prefix_rule(pattern = [' + toks.map((t) => '"' + t + '"').join(', ') + '], decision = "allow")';
     if (firstLevel.length <= 1 && INTERPRETERS.has(first)) ctx.add({ rule: 'PERM_ALLOW_ALL', file, agents, line, evidence: label, detail: 'allows any command run through ' + first });
     else if (firstLevel.length >= 2 && INTERPRETERS.has(first) && /^(-c|-lc|-e|\/c|-command)$/i.test(firstLevel[1] ?? '')) ctx.add({ rule: 'PERM_ALLOW_ALL', file, agents, line, evidence: label });
     else if (firstLevel.length <= 1) ctx.add({ rule: 'CODEX_RULE_BROAD', file, agents, line, evidence: label });
@@ -405,8 +447,8 @@ export async function checkAgentDef(ctx: Ctx, file: string, text: string, agents
       const at = /^allowed-tools\s*:\s*(.*)$/.exec(l);
       if (at) {
         const items: string[] = [];
-        if (at[1].trim()) items.push(...(at[1].match(/[A-Za-z_*][\w*-]*(\([^)]*\))?/g) ?? []));
-        for (let k = i + 1; k < lines.length && /^\s+-\s*/.test(lines[k]); k++) items.push(lines[k].replace(/^\s+-\s*/, '').replace(/^["']|["']$/g, '').trim());
+        if (at[1].trim()) { items.push(...(at[1].match(/[A-Za-z_*][\w*-]*(\([^)]*\))?/g) ?? [])); checkPermissionSecret(ctx, file, '', at[1].trim(), agents, 'allowed-tools', line); }
+        for (let k = i + 1; k < lines.length && /^\s+-\s*/.test(lines[k]); k++) { const it = lines[k].replace(/^\s+-\s*/, '').replace(/^["']|["']$/g, '').trim(); items.push(it); checkPermissionSecret(ctx, file, '', it, agents, 'allowed-tools', k + 2); }
         for (const it of items) { const b = classifyRule(it); if (b !== 'ok') ctx.add({ rule: b === 'all' ? 'PERM_ALLOW_ALL' : 'PERM_ALLOW_BROAD', file, agents, line, evidence: it, detail: 'allowed-tools (pre-approved while the skill runs)' }); }
       }
       const pm = /^permissionMode\s*:\s*["']?bypassPermissions/.exec(l);
@@ -470,7 +512,7 @@ export async function analyzeFile(ctx: Ctx, rel: string, abs: string, kind: Kind
   } catch (e) { ctx.add({ rule: 'READ_ERROR', file: rel, agents, detail: (e as NodeJS.ErrnoException).code ?? 'unreadable' }); return; }
   ctx.files.push({ file: rel, agents, kind: kind.kind, sha256: sha256(buf), bytes: buf.length, scope: ctx.scope });
   const src = buf.toString('utf8');
-  const parseFail = (e: unknown) => ctx.add({ rule: 'PARSE_ERROR', file: rel, agents, detail: String((e as Error).message ?? e).slice(0, 200) });
+  const parseFail = (e: unknown) => ctx.add({ rule: 'PARSE_ERROR', file: rel, agents, detail: safeErrorMessage(e) });
   checkUnicode(ctx, rel, src, agents);
   switch (kind.kind) {
     case 'grok-hooks': case 'cursor-hooks': case 'codex-hooks': case 'plugin-hooks': {

@@ -1,6 +1,6 @@
 {
   "name": "trust-gate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Check a cloned repository's AI-agent settings (Grok Build, Claude Code, Cursor, Codex) for risky hooks, MCP servers, broad permissions and hidden Unicode before you trust it. Reads files only.",
   "license": "MIT",
@@ -35,7 +35,7 @@
     "start": "node dist/cli.js --interactive",
     "demo": "node dist/cli.js --demo",
     "prepare": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/rules.test.mjs test/cli.test.mjs test/interactive.test.mjs test/home.test.mjs test/docs.test.mjs",
+    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/rules.test.mjs test/cli.test.mjs test/interactive.test.mjs test/home.test.mjs test/secrets.test.mjs test/history.test.mjs test/v02.test.mjs test/docs.test.mjs",
     "gen:rules": "node scripts/gen-rules.mjs"
   },
   "keywords": [
